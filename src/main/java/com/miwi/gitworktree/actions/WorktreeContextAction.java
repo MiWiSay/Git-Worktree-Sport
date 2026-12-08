@@ -10,6 +10,9 @@ import com.miwi.gitworktree.ui.WorktreeActionVisibility;
 import com.miwi.gitworktree.ui.WorktreesPanel;
 import com.miwi.gitworktree.model.WorktreeEntry;
 import com.miwi.gitworktree.service.WorktreeService;
+import com.miwi.gitworktree.service.WorktreeDeletionGuard;
+
+import java.nio.file.Path;
 
 public abstract class WorktreeContextAction extends AnAction {
     private final String operation;
@@ -40,8 +43,12 @@ public abstract class WorktreeContextAction extends AnAction {
             };
             WorktreeActionVisibility.State state = WorktreeActionVisibility.state(entry, operation, allowed);
             visible = state != WorktreeActionVisibility.State.HIDDEN;
-            presentation.setEnabled(state == WorktreeActionVisibility.State.ENABLED);
-            if (state == WorktreeActionVisibility.State.DISABLED) {
+            boolean busy = state == WorktreeActionVisibility.State.ENABLED
+                    && WorktreeDeletionGuard.conflicts(operation, Path.of(entry.path()));
+            presentation.setEnabled(state == WorktreeActionVisibility.State.ENABLED && !busy);
+            if (busy) {
+                presentation.setDescription(I18n.text("error.deletionInProgress"));
+            } else if (state == WorktreeActionVisibility.State.DISABLED) {
                 presentation.setDescription(WorktreeService.protectedActionReason(entry, operation));
             }
         }

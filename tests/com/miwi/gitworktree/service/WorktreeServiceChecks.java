@@ -223,8 +223,66 @@ public final class WorktreeServiceChecks {
         check(WorktreeService.inspectCreate(root, occupied, branch).type()
                 == WorktreeService.CreateConflictType.NON_EMPTY_DIRECTORY, "Non-empty destination is detected");
         rejects(() -> WorktreeService.create(root, occupied, branch), "Non-empty destination is not overwritten");
+        checkBackgroundRemovalAndPathBranches(base);
         System.out.println("PASS: " + assertions + " real-Git production service assertions; " + git("--version"));
         System.out.println("Fixtures retained for inspection: " + base);
+    }
+
+    private static void checkBackgroundRemovalAndPathBranches(Path base) throws Exception {
+        check(WorktreePathBranch.infer("v1.0_miwi", "v2.0_miwi", java.util.List.of("v1.0_miwi", "v2.0_miwi"))
+                .equals("v1.0_miwi"), "A legacy folder keeps its path branch after a switch");
+        check(WorktreePathBranch.infer("feature-login", "feature/login", java.util.List.of("feature/login", "feature-login")).isEmpty(),
+                "Ambiguous sanitized branch names are not guessed");
+        check(WorktreePathBranch.legacySuffix(Path.of("Demo"), Path.of("Demo_v1.0_miwi")).equals("v1.0_miwi"),
+                "Legacy underscore folders are recognized");
+        check(WorktreePathBranch.legacySuffix(Path.of("Demo"), Path.of("custom-folder")).isEmpty(), "A custom folder does not imply a branch");
+
+        String original = "parallel/path-original";
+        Path target = base.resolve(root.getFileName() + "-" + WorktreePathBranch.folderSuffix(original));
+        var spec = new WorktreeService.CreateSpec(WorktreeService.CreateMode.NEW_BRANCH, original, "HEAD", false);
+        WorktreeService.create(root, target, new WorktreeService.BranchSpec("main", null, false),
+                WorktreeService.CreateResolution.NORMAL, spec, true);
+        var before = entry(target);
+        check(WorktreePathBranchStore.read(target).equals(original), "Suggested path records the complete slash-containing branch");
+        git("-C", target.toString(), "switch", "-c", "current-after-switch");
+        git("branch", "parallel-path-original");
+        WorktreeEntry switched = WorktreeService.withPathBranches(root, WorktreeService.listForRepository(root)).stream()
+                .filter(item -> WorktreePaths.same(target, Path.of(item.path()))).findFirst().orElseThrow();
+        check(switched.branch().equals("current-after-switch") && switched.pathBranch().equals(original),
+                "Branch switching and a colliding ref do not change persisted path branch");
+        rejects(() -> WorktreeService.removeInBackground(null, before, true), "Force permission cannot be reused after the checkout changes");
+        WorktreeService.lock(switched, "changed after selection");
+        rejects(() -> WorktreeService.removeInBackground(null, switched, true), "Background removal rechecks Git lock state");
+        WorktreeService.unlock(entry(target));
+
+        try (var deletion = WorktreeDeletionGuard.acquire(target)) {
+            check(deletion != null, "First deletion owns path");
+            check(WorktreeDeletionGuard.acquire(target.resolve("..").resolve(target.getFileName())) == null,
+                    "Duplicate deletion of the normalized path is rejected");
+            check(!WorktreeDeletionGuard.conflicts("delete", base.resolve("unrelated")), "Other worktrees can be removed");
+            rejects(() -> WorktreeService.move(null, switched, base.resolve("busy-move")), "Moving a worktree while deleting is rejected");
+            check(WorktreeDeletionGuard.conflicts("openWorktree", target), "Opening during deletion is rejected");
+            Files.writeString(target.resolve("untracked.txt"), "preserve until force confirmation");
+            try {
+                WorktreeService.removeInBackground(null, switched, false);
+                throw new AssertionError("Ordinary background removal removed an untracked file");
+            } catch (java.io.IOException expected) {
+                check(WorktreeRemovalPolicy.allowsForceRetry(expected), "Dirty checkout is eligible for explicit force confirmation");
+            }
+            check(Files.exists(target.resolve("untracked.txt")), "Rejecting force would preserve the untracked file");
+            WorktreeService.removeInBackground(null, switched, true);
+            check(!Files.exists(target), "Confirmed background removal removes the checkout");
+        }
+        check(!WorktreeDeletionGuard.conflicts("delete", target), "Completed deletion releases its reservation");
+
+        Path clean = base.resolve("clean-background-removal");
+        WorktreeService.create(root, clean, new WorktreeService.BranchSpec("main", null, false),
+                WorktreeService.CreateResolution.NORMAL,
+                new WorktreeService.CreateSpec(WorktreeService.CreateMode.NEW_BRANCH, "background-clean", "HEAD", false));
+        WorktreeService.removeInBackground(null, entry(clean), false);
+        check(!Files.exists(clean) && WorktreeService.listForRepository(root).stream()
+                .noneMatch(item -> item.branch().equals("background-clean")),
+                "Ordinary background removal removes the clean checkout and registration");
     }
 
     private static WorktreeEntry entry(Path path) throws Exception {

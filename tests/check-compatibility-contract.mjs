@@ -26,7 +26,7 @@ for (const mask of ['CTRL_DOWN_MASK', 'META_DOWN_MASK']) {
 }
 assert(!settings.includes('showMainProtectedActionsCheckBox'), 'Retired setting is not shown');
 const panel = fs.readFileSync(path.join(codeRoot, 'com/miwi/gitworktree/ui/WorktreesPanel.java'), 'utf8');
-assert(panel.indexOf('add(menu, "branch.createFrom"') < panel.indexOf('add(menu, "action.openWorktree"'),
+assert(panel.indexOf('add(menu, "branch.createFrom"') < panel.indexOf('addWorktreeAction(menu, entry, "openWorktree"'),
   'Create-from-branch is the first worktree row action');
 assert(panel.includes('!entry.detached()') && panel.includes('new GitLocalBranch(entry.branch())'),
   'Derived creation uses the selected row branch, not the current IDE branch or detached placeholder');
@@ -38,7 +38,7 @@ assert(!creationAction.includes('executeOnPooledThread'), 'Creation does not sta
 assert(creationAction.includes('() -> inspectAndCreate('), 'Creation preflight and worktree operation share the modal task');
 const modalOperation = fs.readFileSync(path.join(codeRoot, 'com/miwi/gitworktree/service/ModalOperation.java'), 'utf8');
 assert(modalOperation.includes('SwingUtilities.isEventDispatchThread()'), 'Shared modal operation enforces its UI modality contract');
-const successClose = creationAction.match(/if \(submission\.submit\(selectedPath, selectedSpec\)\) \{([\s\S]*?)\n\s*\}/)?.[1] ?? '';
+const successClose = creationAction.match(/if \(submission\.submit\(selectedPath, selectedSpec, form\.usesSuggestedPath\(\)\)\) \{([\s\S]*?)\n\s*\}/)?.[1] ?? '';
 assert(successClose.includes('getOKAction().setEnabled(true)') && successClose.includes('super.doOKAction()'),
     'Successful creation re-enables OK before invoking DialogWrapper close behavior');
 console.log('PASS: platform/Git dependency, no product gates, fixed-delay scheduling, Find bindings and modal creation flow');

@@ -2,7 +2,7 @@
     <id>com.miwi.talkinas.gitworktree</id>
     <name>Git Worktree Sport</name>
     <vendor>MiWi</vendor>
-    <version>1.0.4</version>
+    <version>1.0.5</version>
     <idea-version since-build="262.9437.185" />
     <description><![CDATA[
 <p>Create and manage Git worktrees without leaving your IDE. Keep parallel tasks in separate working directories while sharing one Git repository. Git Worktree Sport is free and has no purchase flow.</p>
@@ -27,7 +27,7 @@
 <p><b>Parallel mode:</b> When creating a new branch, enable this option to place it under the configurable prefix (default <code>sync-git/</code>). The prefix appears separately from the editable branch name and is applied only to newly created branches. Choose any existing local/remote branch or commit as the start point, including a maintenance branch from another release line. Git prevents the same branch from being checked out in multiple worktrees, so open the resulting worktree path directly in a separate IDE or coding-agent session instead of using Switch Branch from another worktree. Commit normally, then merge or cherry-pick the changes later. Existing-branch checkout and Detached HEAD do not use a new-branch prefix.</p>
 <p><b>Create from a worktree row:</b> The first context-menu action creates a new branch and worktree from that row's branch, not whichever branch is open in this IDE. This shortcut offers New branch and Detached HEAD, omitting Existing branch and Orphan. The general Create Worktree entry retains all four modes. Modes are arranged horizontally. Before creation, existing target paths and conflicting new branch names are reported together; each invalid field has a light-red outline until that field is edited.</p>
 <h3>Understand the worktree list</h3>
-<p>Repositories show registered-worktree counts. Each worktree has a compact status badge. Expand it to see its type, bare state, actual Git lock state, branch, full HEAD, folder creation time, and complete path. Duplicate names are grouped, with eight-character HEAD suffixes to distinguish children. Missing or prunable paths are marked.</p>
+<p>Repositories show registered-worktree counts. Each worktree has a compact status badge. A named checkout shows its current branch as the title. If the folder indicates a different branch, that path branch appears in a gray badge. Expand a row to see and copy the current branch and path branch separately, alongside its type, lock state, full HEAD, folder creation time, and complete path. Duplicate names are grouped, with eight-character HEAD suffixes to distinguish children. Missing or prunable paths are marked.</p>
 <p>Double-clicking expands or collapses a node. Expanded worktrees provide <b>Open Worktree</b> and <b>Open Folder</b> buttons; an already-open worktree does not offer another Open Worktree action. Right-click a detail row to copy only its value. Refresh reads local metadata and does not fetch remote branches.</p>
 <h3>Manage safely</h3>
 <ul>
@@ -37,7 +37,7 @@
   <li><b>Prune or Delete:</b> A valid worktree offers Delete; a missing or prunable registration offers Prune instead. Prune previews repository-wide stale registrations and does not delete existing directories. Delete removes a linked directory and its registration. Modified or untracked files require a separate confirmation before force removal.</li>
   <li><b>Move:</b> Ask Git to move a linked worktree and update registration. The destination must not exist and its parent must exist.</li>
 </ul>
-<p><b>Protection and menu settings:</b> The main worktree and worktrees open as projects in this IDE session cannot be pruned, moved, deleted, locked, or unlocked from the manager. This protection is independent of branch names and does not create a Git lock. Truly Git-locked worktrees also hide Move and Delete. Settings offer an optional global Hide Move and Delete checkbox, off by default. It affects only menu visibility and never weakens protection. The main worktree always hides Move, Delete, Lock and Unlock because Git does not support those operations on its primary working tree. Other worktrees show Lock or Unlock according to their Git lock state, disabled when protected. Repair is unaffected; Prune appears only for eligible missing or stale registrations. High-risk operations have confirmations, and running operations show a blocking progress state. Deletion shows elapsed time and a longer-wait explanation after 30 seconds, without a false completion percentage or unsafe mid-operation cancellation.</p>
+<p><b>Protection and menu settings:</b> The main worktree and worktrees open as projects in this IDE session cannot be pruned, moved, deleted, locked, or unlocked from the manager. This protection is independent of branch names and does not create a Git lock. Truly Git-locked worktrees also hide Move and Delete. Settings offer an optional global Hide Move and Delete checkbox, off by default. It affects only menu visibility and never weakens protection. The main worktree always hides Move, Delete, Lock and Unlock because Git does not support those operations on its primary working tree. Other worktrees show Lock or Unlock according to their Git lock state, disabled when protected. Repair is unaffected; Prune appears only for eligible missing or stale registrations. After confirmation, deletion runs in the IDE status bar under <b>Processes</b>, without blocking your editor. It shows elapsed time and a longer-wait message after 30 seconds instead of an estimated percentage. Deletion cannot be safely cancelled once started. The list refreshes when the task finishes, and the IDE reports the result.</p>
 <p><b>Feedback:</b> The settings dialog includes a <b>Submit feedback</b> button that opens this project's GitHub Issues page in your browser.</p>
 <p><b>Creation conflicts:</b> Missing-directory registrations can be cleaned after confirmation before retrying. A branch checked out elsewhere requires explicit force confirmation. Active worktrees are not duplicated, and non-empty directories are never overwritten.</p>
 <h3>Language and translation tools</h3>
@@ -50,6 +50,8 @@
 ]]></description>
 
     <change-notes><![CDATA[
+<h3>1.0.5</h3>
+<ul><li>Worktree deletion runs in the IDE background, with elapsed time, completion notifications, and automatic list refresh. Protection and separate force-removal confirmation are retained.</li><li>Worktree titles show the current branch and a gray path-branch badge when they differ. Expanded rows show and let you copy each value separately.</li></ul>
 <h3>1.0.4</h3>
 <ul><li>Added optional Parallel mode for creating isolated, namespaced branches from any selected start branch or commit. The prefix is configurable and applies only to newly created branches.</li></ul>
 <p>Added Create Worktree from this branch to worktree row menus, horizontal creation modes, source-branch selection, automatic destination naming with a reset option, and field-specific path/branch conflict feedback.</p>
@@ -70,6 +72,7 @@
     <depends>Git4Idea</depends>
 
     <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="Git Worktree Sport" displayType="BALLOON" />
         <toolWindow id="Worktree Sport"
                     anchor="left"
                     icon="/icons/worktreeSport.svg"

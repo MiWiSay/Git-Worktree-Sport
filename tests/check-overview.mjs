@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,8 +10,8 @@ const embedded = descriptor.match(/<description><!\[CDATA\[\s*([\s\S]*?)\s*\]\]>
 assert(embedded?.trim(), 'Plugin descriptor contains an Overview description');
 assert(!descriptor.includes('example.invalid'), 'Placeholder vendor contact removed');
 assert(descriptor.includes('<id>com.miwi.talkinas.gitworktree</id>'), 'Existing Marketplace plugin identity remains stable');
-assert(descriptor.includes('<version>1.0.4</version>'), 'Plugin descriptor carries release version 1.0.4');
 const releaseVersion = descriptor.match(/<version>([^<]+)<\/version>/)[1];
+assert(descriptor.includes(`<h3>${releaseVersion}</h3>`), 'Release has change notes');
 const buildScript = fs.readFileSync(path.join(root, 'build.gradle.kts'), 'utf8');
 assert(buildScript.includes(`version = "${releaseVersion}"`), 'Build and descriptor versions match');
 for (const readmeFile of ['README.md', 'README.zh-CN.md']) {
@@ -18,7 +19,11 @@ for (const readmeFile of ['README.md', 'README.zh-CN.md']) {
   // README is maintained independently on GitHub; preserve its chosen download version and media URLs.
   const download = readme.match(/\]\((outputs\/Git%20Worktree%20Sport-[^)]+\.zip)\)/)?.[1];
   assert(download, 'README includes a plugin download');
-  assert(fs.existsSync(path.join(root, decodeURIComponent(download))), 'README download target remains available');
+  const relative = decodeURIComponent(download);
+  // A local cleanup of old installers must not invalidate a link to a committed artifact.
+  const availableInHead = !fs.existsSync(path.join(root, relative)) &&
+    spawnSync('git', ['cat-file', '-e', `HEAD:${relative}`], { cwd: root }).status === 0;
+  assert(fs.existsSync(path.join(root, relative)) || availableInHead, 'README download target remains available');
   assert(readme.includes('https://plugins.jetbrains.com/plugin/35384-git-worktree-sport'), 'README includes Marketplace destination');
 }
 const overviewRoot = path.join(root, 'docs/overview');

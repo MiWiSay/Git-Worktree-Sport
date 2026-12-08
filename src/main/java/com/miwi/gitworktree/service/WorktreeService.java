@@ -21,6 +21,7 @@ public final class WorktreeService {
 
     public static List<WorktreeEntry> list(Project project) throws Exception {
         Map<Path, WorktreeEntry> entriesByPath = new LinkedHashMap<>();
+        Map<Path, List<WorktreeEntry>> listings = new LinkedHashMap<>();
         // 管理入口属于当前项目，但用户希望一次看到 IDE 中其他已打开项目的 worktree。
         Project[] openProjects = ProjectManager.getInstance().getOpenProjects();
         if (openProjects.length == 0 && !project.isDisposed()) openProjects = new Project[]{project};
@@ -29,8 +30,12 @@ public final class WorktreeService {
             String activePath = openProject.getBasePath();
             for (GitRepository repository : git4idea.repo.GitRepositoryManager.getInstance(openProject).getRepositories()) {
                 Path root = WorktreePaths.identity(Path.of(repository.getRoot().getPath()));
-                String output = GitCommandRunner.requireSuccess(root, "worktree", "list", "--porcelain");
-                for (WorktreeEntry entry : parse(root.toString(), output)) {
+                List<WorktreeEntry> listing = listings.get(root);
+                if (listing == null) {
+                    listing = withPathBranches(root, listForRepository(root));
+                    listings.put(root, listing);
+                }
+                for (WorktreeEntry entry : listing) {
                     boolean currentProject = activePath != null
                             && WorktreePaths.sameOrAncestor(Path.of(entry.path()), Path.of(activePath));
                     WorktreeEntry labeledEntry = entry.withCurrentProject(currentProject);
@@ -48,6 +53,41 @@ public final class WorktreeService {
     public static List<WorktreeEntry> listForRepository(Path repositoryRoot) throws Exception {
         Path root = WorktreePaths.identity(repositoryRoot);
         return parse(root.toString(), GitCommandRunner.requireSuccess(root, "worktree", "list", "--porcelain"));
+    }
+
+    static List<WorktreeEntry> withPathBranches(Path root, List<WorktreeEntry> entries) {
+        Path primary = entries.stream().filter(entry -> entry.main() || entry.bare()).findFirst()
+                .map(entry -> Path.of(entry.path())).orElse(root);
+        List<String> knownBranches = null;
+        List<WorktreeEntry> result = new ArrayList<>(entries.size());
+        for (WorktreeEntry entry : entries) {
+            Path target = Path.of(entry.path());
+            if (!entry.main() && !entry.bare()) {
+                String branch = WorktreePathBranchStore.read(target);
+                String suffix = branch.isEmpty() ? WorktreePathBranch.legacySuffix(primary, target) : "";
+                if (!suffix.isEmpty()) {
+                    if (knownBranches == null) {
+                        try {
+                            knownBranches = new ArrayList<>(GitCommandRunner.requireSuccess(root, "for-each-ref",
+                                    "--format=%(refname:strip=2)", "refs/heads/").lines().toList());
+                            entries.stream().filter(item -> !item.detached() && !item.bare()
+                                    && !item.branch().equals("(no branch)"))
+                                    .map(WorktreeEntry::branch).forEach(knownBranches::add);
+                        } catch (IOException ignored) {
+                            // An unreadable ref list cannot safely disambiguate a transformed folder name.
+                            knownBranches = List.of();
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return entries;
+                        }
+                    }
+                    branch = knownBranches.isEmpty() ? "" : WorktreePathBranch.infer(suffix, entry.branch(), knownBranches);
+                }
+                entry = entry.withPathBranch(branch);
+            }
+            result.add(entry);
+        }
+        return result;
     }
 
     public static BranchSpec resolveBranch(GitBranch branch, GitRepository repository) throws IOException {
@@ -187,8 +227,14 @@ public final class WorktreeService {
 
     public static void create(Path repositoryRoot, Path target, BranchSpec selectedBranch,
                               CreateResolution resolution, CreateSpec spec) throws Exception {
+        create(repositoryRoot, target, selectedBranch, resolution, spec, false);
+    }
+
+    public static void create(Path repositoryRoot, Path target, BranchSpec selectedBranch,
+                              CreateResolution resolution, CreateSpec spec, boolean useSuggestedPath) throws Exception {
         Path root = WorktreePaths.identity(repositoryRoot);
         Path destination = target.toAbsolutePath().normalize();
+        WorktreeDeletionGuard.ensureAvailable("create", destination);
         if (WorktreePaths.same(destination, root)) throw new IOException(I18n.text("error.targetRepositoryRoot"));
         Path parent = destination.getParent();
         if (parent == null || !Files.isDirectory(parent)) {
@@ -200,10 +246,15 @@ public final class WorktreeService {
         }
 
         if (resolution == CreateResolution.PRUNE_THEN_CREATE) {
+            WorktreeDeletionGuard.ensureAvailable("prune", root);
             GitCommandRunner.requireSuccess(root, "worktree", "prune");
         }
 
         add(root, destination, selectedBranch, resolution == CreateResolution.FORCE, spec);
+        if (useSuggestedPath && spec.mode() != CreateMode.DETACHED) {
+            String branch = spec.mode() == CreateMode.EXISTING_BRANCH ? selectedBranch.localName() : spec.branchName();
+            WorktreePathBranchStore.save(destination, branch);
+        }
     }
 
     private static void add(Path root, Path destination, BranchSpec branch, boolean force, CreateSpec spec) throws Exception {
@@ -268,6 +319,21 @@ public final class WorktreeService {
         GitCommandRunner.requireSuccessWithLongPaths(repositoryRoot, "worktree", "remove", "--force", path.toString());
     }
 
+    static void removeInBackground(Project project, WorktreeEntry selected, boolean force) throws Exception {
+        Path path = WorktreePaths.identity(Path.of(selected.path()));
+        // The queued task or force confirmation can outlive the selected row. Recheck Git's
+        // registration and protection before sending any destructive command for that path.
+        WorktreeEntry current = listForRepository(Path.of(selected.repositoryRoot())).stream()
+                .filter(entry -> WorktreePaths.same(path, Path.of(entry.path())))
+                .findFirst().orElseThrow(() -> new IOException(I18n.text("error.deleteStaleWorktree")));
+        if (!current.head().equals(selected.head()) || !current.branch().equals(selected.branch())) {
+            throw new IOException(I18n.text("error.deletionTargetChanged"));
+        }
+        if (force) forceRemove(project, current);
+        else remove(project, current);
+        WorktreePathBranchStore.forget(path);
+    }
+
     private static void ensureCanRemove(WorktreeEntry entry) throws IOException {
         if (entry.main()) throw new IOException(I18n.text("confirm.deleteMain"));
         if (isCurrentProjectWorktree(entry)) throw new IOException(I18n.text("error.currentWorktreeProtected"));
@@ -293,6 +359,7 @@ public final class WorktreeService {
     }
 
     public static void prune(WorktreeEntry selectedEntry) throws Exception {
+        WorktreeDeletionGuard.ensureAvailable("prune", Path.of(selectedEntry.path()));
         ensureCanPrune(selectedEntry);
         if (!selectedEntry.prunable() && selectedEntry.pathExists()) {
             throw new IOException(I18n.text("error.pruneHealthyWorktree"));
@@ -301,24 +368,29 @@ public final class WorktreeService {
     }
 
     public static void repair(WorktreeEntry entry) throws Exception {
+        WorktreeDeletionGuard.ensureAvailable("repair", Path.of(entry.path()));
         Path root = Path.of(entry.repositoryRoot()).toAbsolutePath().normalize();
         Path worktreePath = Path.of(entry.path()).toAbsolutePath().normalize();
         GitCommandRunner.requireSuccess(root, "worktree", "repair", worktreePath.toString());
     }
 
     public static void lock(WorktreeEntry entry, String reason) throws Exception {
+        WorktreeDeletionGuard.ensureAvailable("lock", Path.of(entry.path()));
         ensureCanChangeGitLock(entry);
         Path root = Path.of(entry.repositoryRoot()).toAbsolutePath().normalize();
         GitCommandRunner.requireSuccess(root, "worktree", "lock", entry.path(), "--reason", reason);
     }
 
     public static void unlock(WorktreeEntry entry) throws Exception {
+        WorktreeDeletionGuard.ensureAvailable("unlock", Path.of(entry.path()));
         ensureCanChangeGitLock(entry);
         Path root = Path.of(entry.repositoryRoot()).toAbsolutePath().normalize();
         GitCommandRunner.requireSuccess(root, "worktree", "unlock", entry.path());
     }
 
     public static void move(Project project, WorktreeEntry entry, Path target) throws Exception {
+        WorktreeDeletionGuard.ensureAvailable("move", Path.of(entry.path()));
+        WorktreeDeletionGuard.ensureAvailable("create", target);
         Path source = Path.of(entry.path()).toAbsolutePath().normalize();
         Path destination = target.toAbsolutePath().normalize();
         if (entry.main()) throw new IOException(I18n.text("confirm.moveMain"));
@@ -329,7 +401,13 @@ public final class WorktreeService {
         if (destination.getParent() == null || !Files.isDirectory(destination.getParent())) throw new IOException(I18n.format("error.parentMissing", destination.getParent()));
         if (Files.exists(destination)) throw new IOException(I18n.format("error.targetExists", destination));
         Path root = Path.of(entry.repositoryRoot()).toAbsolutePath().normalize();
+        String savedPathBranch = WorktreePathBranchStore.read(source);
+        Path originalIdentity = WorktreePaths.identity(source);
         GitCommandRunner.requireSuccess(root, "worktree", "move", source.toString(), destination.toString());
+        if (!savedPathBranch.isEmpty() && source.getFileName().toString().equals(destination.getFileName().toString())) {
+            WorktreePathBranchStore.save(destination, savedPathBranch);
+        }
+        WorktreePathBranchStore.forget(originalIdentity);
     }
 
     public static boolean isEmptyDirectory(Path path) throws IOException {

@@ -31,18 +31,9 @@ final class WorktreeGroups {
 
     static String shortLocation(WorktreeEntry entry) {
         Path path = Path.of(entry.path()).toAbsolutePath().normalize();
-        Path repository = Path.of(entry.repositoryRoot()).toAbsolutePath().normalize();
-        String folder = path.getFileName() == null ? entry.path() : path.getFileName().toString();
         String branch = entry.branch();
-        if (branch.isBlank() || branch.startsWith("(")) return folder;
-        if (entry.main()) return branch;
-        Path parent = path.getParent();
-        String parentName = parent == null || parent.getFileName() == null ? "" : parent.getFileName().toString();
-        if (parentName.isBlank()) return branch;
-        // 仓库标题已提供项目名；只省略重复的目录前缀，不截断含斜杠的分支名。
-        if (parent.equals(repository.getParent()) || parent.equals(repository)
-                || repository.getFileName() != null && parent.getFileName().equals(repository.getFileName())) return branch;
-        return parentName + "/" + branch;
+        if (!branch.isBlank() && !branch.equals("(no branch)") && !entry.detached() && !entry.bare()) return branch;
+        return path.getFileName() == null ? entry.path() : path.getFileName().toString();
     }
 
     record Group(String name, List<WorktreeEntry> entries) {}

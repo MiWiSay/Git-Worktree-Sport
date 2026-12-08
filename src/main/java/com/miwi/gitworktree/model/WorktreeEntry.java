@@ -10,15 +10,25 @@ public record WorktreeEntry(
         boolean bare,
         boolean locked,
         boolean prunable,
-        boolean currentProject
+        boolean currentProject,
+        String pathBranch
 ) {
     public WorktreeEntry(String repositoryRoot, String path, String branch, String head, boolean main,
                          boolean detached, boolean bare, boolean locked, boolean prunable) {
-        this(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, false);
+        this(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, false, "");
+    }
+
+    public WorktreeEntry(String repositoryRoot, String path, String branch, String head, boolean main,
+                         boolean detached, boolean bare, boolean locked, boolean prunable, boolean currentProject) {
+        this(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, currentProject, "");
     }
 
     public WorktreeEntry withCurrentProject(boolean currentProject) {
-        return new WorktreeEntry(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, currentProject);
+        return new WorktreeEntry(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, currentProject, pathBranch);
+    }
+
+    public WorktreeEntry withPathBranch(String pathBranch) {
+        return new WorktreeEntry(repositoryRoot, path, branch, head, main, detached, bare, locked, prunable, currentProject, pathBranch);
     }
 
     public boolean protectedFromMoveOrDelete() {

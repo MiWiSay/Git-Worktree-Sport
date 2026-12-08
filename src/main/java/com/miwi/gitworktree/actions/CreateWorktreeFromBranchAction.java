@@ -101,7 +101,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
         }
         PathDialog dialog = new PathDialog(project, repositoryRoot, branchSpec, branches,
                 createNewBranchFromSelected,
-                (selectedPath, spec) -> create(project, repositoryRoot, branchSpec, selectedPath, spec));
+                (selectedPath, spec, suggested) -> create(project, repositoryRoot, branchSpec, selectedPath, spec, suggested));
         if (dialog.showAndGet()) {
             Path createdPath = Path.of(dialog.path().trim()).toAbsolutePath().normalize();
             // The creation dialog has already closed. Refresh and select the new entry
@@ -129,7 +129,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
     }
 
     private boolean create(Project project, Path repositoryRoot, WorktreeService.BranchSpec branchSpec,
-                           String selectedPath, WorktreeService.CreateSpec spec) throws Exception {
+                           String selectedPath, WorktreeService.CreateSpec spec, boolean suggested) throws Exception {
         WorktreeService.BranchSpec conflictBranch = switch (spec.mode()) {
             case EXISTING_BRANCH -> branchSpec;
             case NEW_BRANCH, ORPHAN -> new WorktreeService.BranchSpec(spec.branchName(), null, false);
@@ -140,7 +140,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
         // Preflight is included so a slow ref check cannot look like a frozen button.
         CreationAttempt attempt = ModalOperation.runWithWaitingFeedback(project,
                 I18n.text("title.creating"), I18n.text("progress.create"), I18n.text("progress.create"),
-                () -> inspectAndCreate(repositoryRoot, selectedPath, branchSpec, conflictBranch, spec));
+                () -> inspectAndCreate(repositoryRoot, selectedPath, branchSpec, conflictBranch, spec, suggested));
         if (!attempt.issues().isEmpty()) throw new InputConflictException(attempt.issues());
         if (attempt.created()) return true;
 
@@ -156,7 +156,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
                         I18n.text("title.resolveStale"), I18n.text("button.cleanAndCreate"),
                         I18n.text("button.cancel")) != 0) yield false;
                 runCreate(project, repositoryRoot, target, branchSpec,
-                        WorktreeService.CreateResolution.PRUNE_THEN_CREATE, spec);
+                        WorktreeService.CreateResolution.PRUNE_THEN_CREATE, spec, suggested);
                 yield true;
             }
             case ACTIVE_WORKTREE -> {
@@ -175,7 +175,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
                         I18n.text("title.branchInUse"), I18n.text("button.forceCreate"),
                         I18n.text("button.cancel")) != 0) yield false;
                 runCreate(project, repositoryRoot, target, branchSpec,
-                        WorktreeService.CreateResolution.FORCE, spec);
+                        WorktreeService.CreateResolution.FORCE, spec, suggested);
                 yield true;
             }
             case NON_EMPTY_DIRECTORY -> {
@@ -189,7 +189,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
     private CreationAttempt inspectAndCreate(Path repositoryRoot, String selectedPath,
                                              WorktreeService.BranchSpec branchSpec,
                                              WorktreeService.BranchSpec conflictBranch,
-                                             WorktreeService.CreateSpec spec) throws Exception {
+                                             WorktreeService.CreateSpec spec, boolean suggested) throws Exception {
         List<WorktreeService.CreateIssue> issues =
                 WorktreeService.validateCreateInputs(repositoryRoot, selectedPath, spec);
         if (!issues.isEmpty()) return new CreationAttempt(false, issues, null, "");
@@ -199,7 +199,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
                 conflictBranch, spec.mode() != WorktreeService.CreateMode.DETACHED);
         if (conflict.type() == WorktreeService.CreateConflictType.NONE) {
             WorktreeService.create(repositoryRoot, target, branchSpec,
-                    WorktreeService.CreateResolution.NORMAL, spec);
+                    WorktreeService.CreateResolution.NORMAL, spec, suggested);
             return new CreationAttempt(true, List.of(), conflict, "");
         }
         String detail = conflict.type() == WorktreeService.CreateConflictType.STALE_REGISTRATION
@@ -210,11 +210,11 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
     private void runCreate(Project project, Path repositoryRoot, Path target,
                            WorktreeService.BranchSpec branchSpec,
                            WorktreeService.CreateResolution resolution,
-                           WorktreeService.CreateSpec spec) throws Exception {
+                           WorktreeService.CreateSpec spec, boolean suggested) throws Exception {
         ModalOperation.runWithWaitingFeedback(project,
                 I18n.text("title.creating"), I18n.text("progress.create"), I18n.text("progress.create"),
                 () -> {
-                    WorktreeService.create(repositoryRoot, target, branchSpec, resolution, spec);
+                    WorktreeService.create(repositoryRoot, target, branchSpec, resolution, spec, suggested);
                     return null;
                 });
     }
@@ -296,7 +296,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
             String selectedPath = form.path();
             WorktreeService.CreateSpec selectedSpec = form.spec();
             try {
-                if (submission.submit(selectedPath, selectedSpec)) {
+                if (submission.submit(selectedPath, selectedSpec, form.usesSuggestedPath())) {
                     // The wait dialog has closed. Close the form only after Git returns;
                     // its caller then refreshes the list and reveals the new entry.
                     // DialogWrapper.doOKAction() returns early while OK is disabled for
@@ -336,7 +336,7 @@ public final class CreateWorktreeFromBranchAction extends GitSingleRefAction<Git
 
     @FunctionalInterface
     private interface PathSubmission {
-        boolean submit(String path, WorktreeService.CreateSpec spec) throws Exception;
+        boolean submit(String path, WorktreeService.CreateSpec spec, boolean suggested) throws Exception;
     }
 
 }

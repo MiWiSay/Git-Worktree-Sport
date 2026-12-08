@@ -1,6 +1,10 @@
 package com.miwi.gitworktree.ui;
 
 import com.intellij.icons.AllIcons;
+import com.intellij.notification.NotificationGroupManager;
+import com.intellij.notification.NotificationType;
+import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.util.messages.Topic;
 import com.intellij.dvcs.repo.VcsRepositoryManager;
 import com.intellij.dvcs.repo.VcsRepositoryMappingListener;
 import com.intellij.openapi.Disposable;
@@ -26,7 +30,9 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.util.ui.JBUI;
 import com.miwi.gitworktree.model.WorktreeEntry;
+import com.miwi.gitworktree.service.BackgroundWorktreeDeletion;
 import com.miwi.gitworktree.service.ModalOperation;
+import com.miwi.gitworktree.service.WorktreeDeletionGuard;
 import com.miwi.gitworktree.service.WorktreeService;
 import com.miwi.gitworktree.service.WorktreeRemovalPolicy;
 import com.miwi.gitworktree.actions.CreateWorktreeFromBranchAction;
@@ -73,6 +79,10 @@ import java.util.List;
 import java.util.Map;
 
 public final class WorktreesPanel extends JPanel implements Disposable {
+    private static final Topic<Runnable> DELETION_FINISHED =
+            Topic.create("Git Worktree Sport deletion finished", Runnable.class);
+    private static final String NOTIFICATION_GROUP = "Git Worktree Sport";
+
     private final Project project;
     private final DefaultMutableTreeNode root = new DefaultMutableTreeNode(I18n.text("tree.repositories"));
     private final JTree tree = new JTree(new DefaultTreeModel(root));
@@ -145,6 +155,8 @@ public final class WorktreesPanel extends JPanel implements Disposable {
             }
         });
         I18n.addLanguageListener(languageListener);
+        ApplicationManager.getApplication().getMessageBus().connect(this)
+                .subscribe(DELETION_FINISHED, this::refresh);
         project.getMessageBus().connect(this).subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
             @Override public void rootsChanged(ModuleRootEvent event) { scheduleStartupRefresh(); }
         });
@@ -406,7 +418,10 @@ public final class WorktreesPanel extends JPanel implements Disposable {
                     worktreeNode.add(detail("detail.type", classification(entry)));
                     worktreeNode.add(detail("detail.bare", yesNo(entry.bare())));
                     worktreeNode.add(detail("detail.locked", yesNo(entry.effectivelyLocked())));
-                    worktreeNode.add(detail("detail.branch", displayBranch(entry.branch())));
+                    worktreeNode.add(detail("detail.branch", displayBranch(entry)));
+                    String pathBranch = entry.main() || entry.bare() ? I18n.text("value.pathBranchNotApplicable")
+                            : entry.pathBranch().isEmpty() ? I18n.text("value.pathBranchUnknown") : entry.pathBranch();
+                    worktreeNode.add(detail("detail.pathBranch", pathBranch));
                     worktreeNode.add(detail("detail.head", entry.head().isBlank() ? I18n.text("status.noCommit") : entry.head()));
                     worktreeNode.add(detail("detail.created", creationTime(entry.path())));
                     worktreeNode.add(new DefaultMutableTreeNode(new WorktreeDetail(I18n.text("detail.path"), entry.path(),
@@ -459,18 +474,19 @@ public final class WorktreesPanel extends JPanel implements Disposable {
         Object value = ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
         JPopupMenu menu = new JPopupMenu();
         if (value instanceof WorktreeEntry entry) {
-            if (!entry.branch().isBlank() && !entry.detached() && !entry.bare()
+            if (!WorktreeDeletionGuard.conflicts("createFrom", Path.of(entry.path()))
+                    && !entry.branch().isBlank() && !entry.detached() && !entry.bare()
                     && !entry.branch().equals("(no branch)")) {
                 add(menu, "branch.createFrom", () -> createFromWorktree(entry));
                 menu.addSeparator();
             }
-            if (WorktreeService.canOpenWorktree(entry)) add(menu, "action.openWorktree", () -> openWorktree(entry));
-            if (WorktreeService.canOpenFolder(entry)) add(menu, "action.open", () -> open(entry));
+            addWorktreeAction(menu, entry, "openWorktree", WorktreeService.canOpenWorktree(entry), () -> openWorktree(entry));
+            addWorktreeAction(menu, entry, "open", WorktreeService.canOpenFolder(entry), () -> open(entry));
             String lockOperation = entry.locked() ? "unlock" : "lock";
             addWorktreeAction(menu, entry, lockOperation, WorktreeService.canChangeGitLock(entry),
                     () -> { if (entry.locked()) unlock(entry); else lock(entry); });
             menu.addSeparator();
-            add(menu, "action.repair", () -> repair(entry));
+            addWorktreeAction(menu, entry, "repair", true, () -> repair(entry));
             WorktreeEntry.CleanupDeleteAction cleanupAction = WorktreeService.cleanupDeleteAction(entry);
             addWorktreeAction(menu, entry, "prune", cleanupAction == WorktreeEntry.CleanupDeleteAction.PRUNE,
                     () -> prune(entry));
@@ -491,6 +507,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void createFromWorktree(WorktreeEntry entry) {
+        if (deletionBlocks("createFrom", entry)) return;
         // The row may belong to another open project; never silently use this window's first repo.
         for (Project opened : ProjectManager.getInstance().getOpenProjects()) {
             if (opened.isDisposed()) continue;
@@ -508,7 +525,12 @@ public final class WorktreesPanel extends JPanel implements Disposable {
 
     private void addWorktreeAction(JPopupMenu menu, WorktreeEntry entry, String operation,
                                    boolean allowed, Runnable callback) {
-        switch (WorktreeActionVisibility.state(entry, operation, allowed)) {
+        WorktreeActionVisibility.State state = WorktreeActionVisibility.state(entry, operation, allowed);
+        if (state == WorktreeActionVisibility.State.ENABLED && WorktreeDeletionGuard.conflicts(operation, Path.of(entry.path()))) {
+            addDisabled(menu, "action." + operation, I18n.text("error.deletionInProgress"));
+            return;
+        }
+        switch (state) {
             case ENABLED -> add(menu, "action." + operation, callback);
             case DISABLED -> addDisabled(menu, "action." + operation,
                     WorktreeService.protectedActionReason(entry, operation));
@@ -655,6 +677,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void open(WorktreeEntry entry) {
+        if (deletionBlocks("open", entry)) return;
         try {
             if (!WorktreeService.canOpenFolder(entry)) {
                 String error = entry.pathExists() ? I18n.text("error.targetNotDirectory") : I18n.text("error.missingPath");
@@ -667,6 +690,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void openWorktree(WorktreeEntry entry) {
+        if (deletionBlocks("openWorktree", entry)) return;
         try {
             if (WorktreeService.isCurrentProjectWorktree(entry)) return;
             if (entry.bare()) return;
@@ -683,6 +707,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void repair(WorktreeEntry entry) {
+        if (deletionBlocks("repair", entry)) return;
         if (!confirm("confirm.repair", entry)) return;
         execute("action.repair", "progress.repair", () -> {
             WorktreeService.repair(entry);
@@ -691,6 +716,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void prune(WorktreeEntry entry) {
+        if (deletionBlocks("prune", entry)) return;
         if (entry.main() || WorktreeService.isCurrentProjectWorktree(entry) || entry.locked()) {
             String key = entry.main() ? "error.mainProtectedPrune"
                     : WorktreeService.isCurrentProjectWorktree(entry) ? "error.currentWorktreeProtected" : "error.lockedProtected";
@@ -718,6 +744,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void lock(WorktreeEntry entry) {
+        if (deletionBlocks("lock", entry)) return;
         if (!WorktreeService.canChangeGitLock(entry)) {
             String key = entry.main() ? "status.mainLocked" : "error.currentWorktreeProtected";
             Messages.showInfoMessage(project, I18n.text(key), I18n.text("action.lock"));
@@ -728,6 +755,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void unlock(WorktreeEntry entry) {
+        if (deletionBlocks("unlock", entry)) return;
         if (!WorktreeService.canChangeGitLock(entry)) {
             String key = entry.main() ? "error.mainCannotUnlock" : "error.currentWorktreeProtected";
             Messages.showWarningDialog(project, I18n.text(key), I18n.text("action.unlock"));
@@ -738,6 +766,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void move(WorktreeEntry entry) {
+        if (deletionBlocks("move", entry)) return;
         WorktreeEntry.CleanupDeleteAction action = WorktreeService.cleanupDeleteAction(entry);
         if (action != WorktreeEntry.CleanupDeleteAction.DELETE) {
             if (action == WorktreeEntry.CleanupDeleteAction.PRUNE) {
@@ -758,6 +787,7 @@ public final class WorktreesPanel extends JPanel implements Disposable {
     }
 
     private void delete(WorktreeEntry entry) {
+        if (deletionBlocks("delete", entry)) return;
         if (WorktreeService.cleanupDeleteAction(entry) == WorktreeEntry.CleanupDeleteAction.PROTECTED) {
             String key = entry.main() ? "confirm.deleteMain"
                     : WorktreeService.isCurrentProjectWorktree(entry) ? "error.currentWorktreeProtected" : "error.lockedProtected";
@@ -769,36 +799,60 @@ public final class WorktreesPanel extends JPanel implements Disposable {
             return;
         }
         if (!confirm("confirm.delete", entry)) return;
-        executeDelete(entry);
+        if (disposed || project.isDisposed()) return;
+        WorktreeDeletionGuard deletion = WorktreeDeletionGuard.acquire(Path.of(entry.path()));
+        if (deletion == null) {
+            deletionBlocks("delete", entry);
+            return;
+        }
+        queueDelete(entry, deletion, false);
     }
 
-    private void executeDelete(WorktreeEntry entry) {
+    private boolean deletionBlocks(String operation, WorktreeEntry entry) {
+        if (!WorktreeDeletionGuard.conflicts(operation, Path.of(entry.path()))) return false;
+        Messages.showWarningDialog(project, I18n.text("error.deletionInProgress"), I18n.text("title.manager"));
+        return true;
+    }
+
+    private void queueDelete(WorktreeEntry entry, WorktreeDeletionGuard deletion, boolean force) {
         try {
-            ModalOperation.runWithWaitingFeedback(project, I18n.text("action.delete"), I18n.text("progress.delete"),
-                    I18n.text("progress.deleteWaiting"), () -> {
-                WorktreeService.remove(project, entry);
-                return null;
-            });
-            refresh();
-            Messages.showInfoMessage(project, I18n.text("operation.success"), I18n.text("action.delete"));
-        } catch (Exception failure) {
-            if (!WorktreeRemovalPolicy.allowsForceRetry(failure)) {
-                Messages.showErrorDialog(project, message(failure), I18n.text("operation.failed"));
-                return;
-            }
-            if (!confirm("confirm.forceDelete", entry)) return;
-            try {
-                ModalOperation.runWithWaitingFeedback(project, I18n.text("action.delete"), I18n.text("progress.forceDelete"),
-                        I18n.text("progress.deleteWaiting"), () -> {
-                    WorktreeService.forceRemove(project, entry);
-                    return null;
-                });
-                refresh();
-                Messages.showInfoMessage(project, I18n.text("operation.success"), I18n.text("action.delete"));
-            } catch (Exception forceFailure) {
-                Messages.showErrorDialog(project, message(forceFailure), I18n.text("operation.failed"));
-            }
+            BackgroundWorktreeDeletion.queue(project, entry, force, failure -> finishDelete(entry, deletion, force, failure));
+        } catch (RuntimeException e) {
+            releaseDeletion(deletion);
+            notifyDeletion(entry, e);
         }
+    }
+
+    private void finishDelete(WorktreeEntry entry, WorktreeDeletionGuard deletion, boolean force, Throwable failure) {
+        if (!force && WorktreeRemovalPolicy.allowsForceRetry(failure) && !project.isDisposed()) {
+            // Keep the same reservation while the force prompt is open and while its retry runs.
+            boolean retry = false;
+            try {
+                retry = confirm("confirm.forceDelete", entry) && !project.isDisposed();
+                if (retry) queueDelete(entry, deletion, true);
+            } finally {
+                if (!retry) releaseDeletion(deletion);
+            }
+            return;
+        }
+        releaseDeletion(deletion);
+        notifyDeletion(entry, failure);
+    }
+
+    private static void releaseDeletion(WorktreeDeletionGuard deletion) {
+        deletion.close();
+        ApplicationManager.getApplication().getMessageBus().syncPublisher(DELETION_FINISHED).run();
+    }
+
+    private void notifyDeletion(WorktreeEntry entry, Throwable failure) {
+        if (project.isDisposed()) return;
+        String result = failure == null ? I18n.text("operation.success")
+                : failure.getMessage() == null ? failure.toString() : failure.getMessage();
+        NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
+                .createNotification(I18n.text(failure == null ? "action.delete" : "operation.failed"),
+                        StringUtil.escapeXmlEntities(result) + "<br>" + StringUtil.escapeXmlEntities(entry.path()),
+                        failure == null ? NotificationType.INFORMATION : NotificationType.ERROR)
+                .notify(project);
     }
 
     private boolean confirm(String key, WorktreeEntry entry) {
@@ -918,6 +972,11 @@ public final class WorktreesPanel extends JPanel implements Disposable {
                 boolean grouped = node.getParent() instanceof DefaultMutableTreeNode parent
                         && parent.getUserObject() instanceof WorktreeLocationLabel;
                 content.add(textLabel(WorktreeGroups.label(entry, grouped), foreground, false));
+                if (!entry.main() && !entry.bare() && !entry.pathBranch().isEmpty()
+                        && !entry.pathBranch().equals(entry.branch())) {
+                    content.add(Box.createHorizontalStrut(JBUI.scale(8)));
+                    content.add(new BadgeLabel(entry.pathBranch(), JBColor.GRAY, false));
+                }
             } else if (item instanceof OpenWorktreeButtons buttons) {
                 JPanel actions = new JPanel();
                 actions.setOpaque(false);
@@ -963,7 +1022,9 @@ public final class WorktreesPanel extends JPanel implements Disposable {
         private final boolean countBadge;
 
         private BadgeLabel(String text, Color accent, boolean countBadge) {
-            super(text);
+            super();
+            putClientProperty("html.disable", true);
+            setText(text);
             this.accent = accent;
             this.countBadge = countBadge;
             setForeground(accent);
@@ -989,7 +1050,10 @@ public final class WorktreesPanel extends JPanel implements Disposable {
 
     private static final class WavyLabel extends JLabel {
         private boolean wave;
-        private WavyLabel(String text) { super(text); }
+        private WavyLabel(String text) {
+            putClientProperty("html.disable", true);
+            setText(text);
+        }
         private void setWave(boolean wave) { this.wave = wave; }
 
         @Override protected void paintComponent(Graphics graphics) {
@@ -1033,8 +1097,9 @@ public final class WorktreesPanel extends JPanel implements Disposable {
 
     private static String yesNo(boolean value) { return I18n.text(value ? "value.yes" : "value.no"); }
 
-    private static String displayBranch(String branch) {
-        return branch.startsWith("(") ? I18n.text("value.noBranch") : branch;
+    private static String displayBranch(WorktreeEntry entry) {
+        return entry.detached() || entry.bare() || entry.branch().equals("(no branch)") || entry.branch().isBlank()
+                ? I18n.text("value.noBranch") : entry.branch();
     }
 
     private static final class PathDialog extends com.intellij.openapi.ui.DialogWrapper {

@@ -6,7 +6,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $PluginZip) { $PluginZip = Join-Path $root 'outputs\Git Worktree Sport-1.0.4.zip' }
+if (-not $PluginZip) {
+    [xml]$descriptor = Get-Content -LiteralPath (Join-Path $root 'src/main/resources/META-INF/plugin.xml') -Raw
+    $PluginZip = Join-Path $root "outputs\Git Worktree Sport-$($descriptor.'idea-plugin'.version).zip"
+}
 if (-not $IdePaths) {
     $IdePaths = @(Get-ChildItem (Join-Path $root 'build\ide-api-audit') -Directory |
         Where-Object { Test-Path (Join-Path $_.FullName 'audit-source.json') } | ForEach-Object FullName)

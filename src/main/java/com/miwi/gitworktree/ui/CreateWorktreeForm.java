@@ -3,6 +3,7 @@ package com.miwi.gitworktree.ui;
 import com.intellij.ui.JBColor;
 import com.intellij.util.ui.JBUI;
 import com.miwi.gitworktree.service.WorktreeService;
+import com.miwi.gitworktree.service.WorktreePathBranch;
 import com.miwi.gitworktree.service.WorktreeService.BranchReference;
 import com.miwi.gitworktree.service.WorktreeService.CreateField;
 import com.miwi.gitworktree.service.WorktreeService.CreateIssue;
@@ -289,8 +290,7 @@ public final class CreateWorktreeForm extends JPanel {
         String name = mode() == CreateMode.NEW_BRANCH || mode() == CreateMode.ORPHAN
                 ? branchName() : selectedBranchName;
         if (mode() == CreateMode.DETACHED) name += "-detached";
-        String safe = name.replaceAll("[^A-Za-z0-9._-]+", "-").replaceAll("^-+|-+$", "");
-        if (safe.isBlank()) safe = "branch";
+        String safe = WorktreePathBranch.folderSuffix(name);
         String suggested = repositoryRoot.getParent().resolve(repositoryRoot.getFileName() + "-" + safe).toString();
         if (pathField.getText().equals(suggested)) return;
         updatingPath = true;
@@ -299,6 +299,8 @@ public final class CreateWorktreeForm extends JPanel {
     }
 
     public String path() { return pathField.getText().trim(); }
+
+    public boolean usesSuggestedPath() { return autoPath; }
 
     private String reference() {
         if (customReference.isSelected()) return startReference.getText().trim();

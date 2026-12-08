@@ -294,7 +294,7 @@ public final class RegressionChecks {
         equal(WorktreeGroups.label(detached1, true), "Demo  [12345678]", "First duplicate child has 8-character HEAD");
         equal(WorktreeGroups.label(detached2, true), "Demo  [abcdef12]", "Second duplicate child has its own HEAD");
         equal(WorktreeGroups.label(main, false), "release", "Main item does not repeat repository prefix");
-        equal(WorktreeGroups.label(linked, false), "Demo-worktrees/feature", "Worktree parent folder and branch preserved");
+        equal(WorktreeGroups.label(linked, false), "feature", "Title displays the checked-out branch without a folder prefix");
         equal(WorktreeGroups.label(entry(repo, parent.resolve("Demo-feature"), "feature/ui", "abc", false), false),
                 "feature/ui", "Sibling worktree has no artificial repository prefix");
         equal(WorktreeGroups.label(entry(repo, parent.resolve("Demo/child"), "feature/ui", "abc", false), false),
@@ -308,6 +308,9 @@ public final class RegressionChecks {
         var sameBranch = WorktreeGroups.group(List.of(main, entry(repo, parent.resolve("Demo-release"), "release", "abcdef", false)));
         equal(sameBranch.size(), 1, "Removing prefixes preserves grouping by final visible name");
         equal(sameBranch.get(0).entries().size(), 2, "Both same-branch paths retained for context actions");
+        var switched = linked.withPathBranch("release/v1");
+        equal(WorktreeGroups.label(switched, false), "feature", "Path branch does not become the row title");
+        equal(switched.withCurrentProject(true).pathBranch(), "release/v1", "Marking the current project preserves the path branch");
         equal(linked.shortHead(), "abc", "Short commit IDs not truncated incorrectly");
         check(!main.effectivelyLocked(), "Main worktree protection does not change the Git lock state");
         check(main.protectedFromMoveOrDelete(), "Main worktree cannot be moved or deleted");
